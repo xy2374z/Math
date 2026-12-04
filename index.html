@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Tunnel Blink</title>
+<style>
+  html,body{margin:0;height:100%;background:#1a1a1a;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,sans-serif}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  #hud{position:fixed;top:12px;left:16px;color:#888;font-size:18px;letter-spacing:.05em;pointer-events:none}
+  #msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#ddd;text-align:center;pointer-events:none;padding:20px;background:rgba(26,26,26,.8)}
+  #msg h1{margin:0 0 8px;font-size:clamp(28px,6vw,54px);letter-spacing:.08em}
+  #msg p{margin:4px 0;opacity:.85;font-size:clamp(14px,2.5vw,18px)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+<div id="msg"><h1>TUNNEL BLINK</h1><p>Click / tap to blink your ball in a straight line.</p><p>It stops on the first surface it hits. Avoid the <b style="color:#b22">red</b>.</p><p>Tap to start</p></div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),hud=document.getElementById('hud'),msg=document.getElementById('msg');
+const R=9,C=80,F=520;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+let W,Hh,dpr,s,oy;
+function resize(){dpr=window.devicePixelRatio||1;W=innerWidth;Hh=innerHeight;cv.width=W*dpr;cv.height=Hh*dpr;s=Math.min(Hh/620,W/700);oy=(Hh-H*s)/2}
+addEventListener('resize',resize);resize();
+
+let walls,chunks,objs,genX,ball,trails,parts,state='ready',T=0,camX=0,best=0,deadT=0,mouse={x:0,y:0};
+try{best=+localStorage.getItem('tunnelBlinkBest')||0}catch(e){}
+
+const seg=(a,b,c,d)=>({a:[a,b],b:[c,d]});
+function pts(o){
+  const c=Math.cos(o.rot||0),sn=Math.sin(o.rot||0);
+  return o.pts.map(p=>[o.x+p[0]*c-p[1]*sn,o.y+p[0]*sn+p[1]*c]);
+}
+function rectPts(w,h){return [[-w/2,-h/2],[w/2,-h/2],[w/2,h/2],[-w/2,h/2]]}
+
+// --- Generation ---
+function strip(x0,x1,y,dir){
+  const L=x1-x0,n=Math.max(1,Math.round(L/34)),w=L/n,p=[[-L/2,0]];
+  for(let i=0;i<n;i++)p.push([-L/2+w*(i+.5),-34*dir],[-L/2+w*(i+1),0]);
+  objs.push({x:(x0+x1)/2,y,pts:p,deadly:true,hw:L/2});
+}
+function tri(x,y,z,rot){objs.push({x,y,rot,pts:[[0,-z],[z*.87,z*.5],[-z*.87,z*.5]],deadly:true,hw:z})}
+function pillar(x,y,len,dir){objs.push({x,y:y+dir*len/2,pts:rectPts(40,len),hw:20})}
+function spikedBox(x,y,hw,hh){
+  objs.push({x,y,pts:rectPts(hw*2,hh*2),hw});
+  for(const sd of[-1,1])for(const k of[-1,1])
+    objs.push({x,y,deadly:true,hw:hw+30,pts:[[sd*hw,k*hh/2-14],[sd*hw,k*hh/2+14],[sd*(hw+30),k*hh/2]]});
+}
+function beam(x,y,len,ang,tip){
+  objs.push({x,y,rot:ang,pts:rectPts(len,12),hw:len/2});
+  if(tip)for(const sd of[-1,1])objs.push({x,y,rot:ang,deadly:true,hw:len/2+36,pts:[[sd*len/2,-10],[sd*len/2,10],[sd*(len/2+36),0]]});
+}
+function platform(cx,cy,ax,ay,sp,ph,w){
+  objs.push({x:cx,y:cy,pts:rectPts(w,16),hw:w/2+ax,carry:true,
+    kin(t,o){o.x=cx+Math.sin(t*sp+ph)*ax;o.y=cy+Math.sin(t*sp+ph+1.57)*ay}});
+}
+
+function gen(first){
+  const x0=genX,prev=chunks[chunks.length-1];
+  const open=!first&&chunks.length>2&&!(prev&&prev.open)&&Math.random()<0.3;
+  const w=open?rnd(1000,1300):rnd(800,1100),x1=x0+w;
+  const ch={x0,x1,c:C,f:F,open};
+  if(!open)walls.push(seg(x0,C,x1,C),seg(x0,F,x1,F));
+  if(!prev)walls.push(seg(x0,C,x0,F));
+  chunks.push(ch);
+  const diff=Math.min(1,x0/25000);
+  
+  if(open){
+    const lw=130;
+    for(const sx of[x0+lw/2,x1-lw/2])for(const sy of[F+20,C-20])objs.push({x:sx,y:sy,pts:rectPts(lw,40),hw:lw/2});
+    const n=Math.max(3,Math.floor((w-2*lw)/230)),ys=[200,300,400];let last=-1;
+    for(let i=0;i<n;i++){
+      const px=x0+lw+100+(w-2*lw-200)*i/(n-1);
+      let k;do{k=Math.floor(rnd(0,3))}while(k===last);last=k;
+      platform(px,ys[k],rnd(110,190),0,rnd(.5,.9),rnd(0,6),rnd(100,140));
+    }
+  }else if(!first){
+    let x=x0+150;
+    while(x<x1-150){
+      const r=Math.random();let fw;
+      if(r<.18){fw=rnd(100,160+diff*260);strip(x,x+fw,F,1)}
+      else if(r<.32){fw=rnd(100,160+diff*260);strip(x,x+fw,C,-1)}
+      else if(r<.42){fw=40;pillar(x+20,C,rnd(90,200),1)}
+      else if(r<.52){const lv=1+Math.floor(rnd(0,3)),w0=rnd(100,170),bh=42;fw=w0;for(let i=0;i<lv;i++){const ww=w0-i*rnd(10,30);objs.push({x:x+w0/2,y:F-bh*(i+.5),pts:rectPts(ww,bh),hw:ww/2})}}
+      else if(r<.66){const hw=rnd(26,38),hh=rnd(26,38),k=Math.random();fw=2*(hw+30);
+        const y=k<.35?F-hh:k<.6?C+hh:rnd(C+hh+90,F-hh-90);spikedBox(x+fw/2,y,hw,hh)}
+      else if(r<.88){const len=rnd(200,360),ang=rnd(-.7,.7);fw=len*Math.cos(ang)+90;
+        beam(x+fw/2,rnd(C+150,F-150),len,ang,Math.random()<0.5+diff*.4)}
+      else{fw=60;tri(x+30,rnd(C+90,F-90),rnd(28,42),rnd(0,6))}
+      x+=fw+rnd(.8,1.2)*(320-200*diff);
+    }
+  }
+  genX=x1;
+}
+
+// --- Setup ---
+function reset(){
+  walls=[];chunks=[];objs=[];genX=-500;trails=[];parts=[];T=0;
+  gen(true);
+  const ch=chunks[0];
+  ball={x:0,y:ch.f-R,att:null,off:null,lock:0,dead:false};
+  camX=ball.x-250;
+}
+
+// --- Physics ---
+function cast(px,py,dx,dy){
+  let best=null;
+  const test=(a,b,obj)=>{
+    const ex=b[0]-a[0],ey=b[1]-a[1],den=dx*ey-dy*ex;
+    if(Math.abs(den)<1e-9)return;
+    const ax=a[0]-px,ay=a[1]-py;
+    const t=(ax*ey-ay*ex)/den,u=(ax*dy-ay*dx)/den;
+    if(t>1e-3&&u>=0&&u<=1&&(!best||t<best.t)){
+      let nx=-ey,ny=ex;const l=Math.hypot(nx,ny);nx/=l;ny/=l;
+      if(nx*dx+ny*dy>0){nx=-nx;ny=-ny}
+      best={t,x:px+dx*t,y:py+dy*t,nx,ny,obj};
+    }
+  };
+  for(const w of walls)test(w.a,w.b,null);
+  for(const o of objs){
+    const p=pts(o);
+    for(let i=0;i<p.length;i++)test(p[i],p[(i+1)%p.length],o);
+  }
+  return best;
+}
+
+function shoot(tx,ty){
+  if(ball.lock>0)return;
+  let dx=tx-ball.x,dy=ty-ball.y;const l=Math.hypot(dx,dy);
+  if(l<4)return;dx/=l;dy/=l;
+  const h=cast(ball.x,ball.y,dx,dy);
+  const sx=ball.x,sy=ball.y;
+  if(!h){trails.push({x1:sx,y1:sy,x2:sx+dx*1500,y2:sy+dy*1500,life:.5});die(sx+dx*1500,sy+dy*1500);return}
+  trails.push({x1:sx,y1:sy,x2:h.x,y2:h.y,life:.45});
+  if(h.obj&&h.obj.deadly){die(h.x,h.y);return}
+  ball.x=h.x+h.nx*R;ball.y=h.y+h.ny*R;ball.lock=.1;
+  const o=h.obj;
+  if(o&&o.carry){ball.att=o;ball.off=[ball.x-o.x,ball.y-o.y]}else ball.att=null;
+  burst(h.x,h.y,6,'#aaa');
+}
+function burst(x,y,n,col){for(let i=0;i<n;i++){const a=rnd(0,6.3),v=rnd(40,200);parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:rnd(.3,.8),col})}}
+function die(x,y){state='dead';deadT=0;burst(x,y,40,'#b22');ball.dead=true;
+  const sc=Math.floor(maxX/10);
+  if(sc>best){best=sc;try{localStorage.setItem('tunnelBlinkBest',best)}catch(e){}}
+  msg.innerHTML='<h1>CRASHED</h1><p>Distance: '+sc+' m &nbsp;·&nbsp; Best: '+best+' m</p><p>Tap to retry</p>';msg.style.display='flex'}
+
+function distSeg(px,py,a,b){
+  const ex=b[0]-a[0],ey=b[1]-a[1];let u=((px-a[0])*ex+(py-a[1])*ey)/(ex*ex+ey*ey);u=Math.max(0,Math.min(1,u));
+  return Math.hypot(px-a[0]-ex*u,py-a[1]-ey*u);
+}
+function inPoly(px,py,p){let c=false;for(let i=0,j=p.length-1;i<p.length;j=i++){if((p[i][1]>py)!=(p[j][1]>py)&&px<(p[j][0]-p[i][0])*(py-p[i][1])/(p[j][1]-p[i][1])+p[i][0])c=!c}return c}
+
+let maxX=0;
+function update(dt){
+  T+=dt;
+  for(const o of objs){
+    if(o.kin)o.kin(T,o,dt);
+  }
+  if(state==='play'){
+    if(ball.att){ball.x=ball.att.x+ball.off[0];ball.y=ball.att.y+ball.off[1]}
+    ball.lock-=dt;
+    maxX=Math.max(maxX,ball.x);
+    for(const o of objs){
+      if(!o.deadly||Math.abs(o.x-ball.x)>260+(o.hw||0))continue;
+      const p=pts(o);let hit=inPoly(ball.x,ball.y,p);
+      for(let i=0;i<p.length&&!hit;i++)if(distSeg(ball.x,ball.y,p[i],p[(i+1)%p.length])<R*.8)hit=true;
+      if(hit){die(ball.x,ball.y);break}
+    }
+    while(genX<ball.x+3200)gen(false);
+    walls=walls.filter(w=>Math.max(w.a[0],w.b[0])>ball.x-2600);
+    objs=objs.filter(o=>o.x>ball.x-2600);
+    chunks=chunks.filter(c=>c.x1>ball.x-2600);
+  }else deadT+=dt;
+  camX+=(ball.x-W/s*.3-camX)*Math.min(1,dt*4);
+  for(const t of trails)t.life-=dt;trails=trails.filter(t=>t.life>0);
+  for(const p of parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt}parts=parts.filter(p=>p.life>0);
+  hud.textContent=Math.floor(maxX/10)+' m   ·   best '+best+' m';
+}
+
+// --- Drawing ---
+function draw(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle='#1a1a1a';ctx.fillRect(0,0,W,Hh);
+  ctx.save();ctx.translate(0,oy);ctx.scale(s,s);ctx.translate(-camX,0);
+  const vw=W/s,vl=camX,vr=camX+vw;
+  
+  // Tunnel interior + walls (flatter colors)
+  for(const c of chunks){
+    if(c.x1<vl||c.x0>vr)continue;
+    ctx.fillStyle='#2a2a2a';ctx.fillRect(c.x0,c.c,c.x1-c.x0,c.f-c.c);
+    if(!c.open){ctx.fillStyle='#0d0d0d';ctx.fillRect(c.x0-1,-2000,c.x1-c.x0+2,2000+c.c);ctx.fillRect(c.x0-1,c.f,c.x1-c.x0+2,2000)}
+  }
+  ctx.strokeStyle='#555';ctx.lineWidth=3;ctx.lineCap='round';
+  ctx.beginPath();for(const w of walls){if(Math.max(w.a[0],w.b[0])<vl||Math.min(w.a[0],w.b[0])>vr)continue;ctx.moveTo(w.a[0],w.a[1]);ctx.lineTo(w.b[0],w.b[1])}ctx.stroke();
+  
+  // Objects (flatter, sharper red tips)
+  ctx.lineJoin='round';
+  for(const o of objs){
+    if(o.x+(o.hw||0)<vl-300||o.x-(o.hw||0)>vr+300)continue;
+    const p=pts(o);
+    ctx.beginPath();p.forEach((q,i)=>i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]));ctx.closePath();
+    if(o.deadly){
+      ctx.fillStyle='rgba(180,40,50,.4)';
+      ctx.strokeStyle='#a22';
+    }else{
+      ctx.fillStyle='rgba(255,255,255,.08)';
+      ctx.strokeStyle='#666';
+    }
+    ctx.lineWidth=2;ctx.fill();ctx.stroke();
+  }
+  
+  // Trails
+  for(const t of trails){
+    ctx.strokeStyle='rgba(255,255,255,'+Math.min(1,t.life*2.2)+')';ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(t.x1,t.y1);ctx.lineTo(t.x2,t.y2);ctx.stroke();
+  }
+  
+  // Aim preview (dotted line like in sketch)
+  if(state==='play'&&ball.lock<=0){
+    let dx=mouse.x-ball.x,dy=mouse.y-ball.y;const l=Math.hypot(dx,dy);
+    if(l>4){dx/=l;dy/=l;const h=cast(ball.x,ball.y,dx,dy);const ex=h?h.x:ball.x+dx*500,ey=h?h.y:ball.y+dy*500;
+      ctx.setLineDash([2,6]);ctx.strokeStyle='#666';ctx.lineWidth=2;
+      ctx.beginPath();ctx.moveTo(ball.x,ball.y);ctx.lineTo(ex,ey);ctx.stroke();ctx.setLineDash([])}
+  }
+  
+  // Ball (golden as in sketch)
+  if(!ball.dead){
+    ctx.fillStyle='#d4af37';
+    ctx.beginPath();ctx.arc(ball.x,ball.y,R,0,7);ctx.fill();
+    // Add a subtle outline to make it stand out
+    ctx.strokeStyle='#8a6d1c';ctx.lineWidth=2;ctx.stroke();
+  }
+  
+  // Particles
+  for(const p of parts){
+    ctx.globalAlpha=Math.max(0,p.life*1.5);
+    ctx.fillStyle=p.col;
+    ctx.fillRect(p.x-2,p.y-2,4,4);
+  }
+  ctx.globalAlpha=1;
+  ctx.restore();
+}
+
+// --- Input ---
+function toWorld(e){return{x:e.clientX/s+camX,y:(e.clientY-oy)/s}}
+cv.addEventListener('pointermove',e=>{mouse=toWorld(e)});
+cv.addEventListener('pointerdown',e=>{
+  mouse=toWorld(e);
+  if(state==='ready'){state='play';msg.style.display='none';maxX=0;return}
+  if(state==='dead'){if(deadT>.4){reset();maxX=0;state='play';msg.style.display='none'}return}
+  shoot(mouse.x,mouse.y);
+});
+
+reset();
+let last=performance.now();
+(function loop(n){const dt=Math.min(.05,(n-last)/1000);last=n;update(dt);draw();requestAnimationFrame(loop)})(last);
+</script>
+</body>
+</html>
